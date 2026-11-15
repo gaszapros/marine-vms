@@ -1,7 +1,7 @@
 {
   "view": "fleet",
   "selected": "vessel-1",
-  "savedAt": 1794618191218,
+  "savedAt": 1794759449131,
   "vessels": [
     {
       "id": "vessel-1",
@@ -16,7 +16,7 @@
           "place": "Харлинген, вход в порт"
         },
         "port-stern": {
-          "src": "https://rop.lv/b556d7b8-582a-44a4-b7fd-bef97ca516da",
+          "src": "https://www.youtube.com/watch?v=pr2p_uvmXh8",
           "place": "Харлинген, гавань"
         },
         "starboard-stern": {
