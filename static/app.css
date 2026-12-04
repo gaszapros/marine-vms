@@ -93,9 +93,9 @@ a { color: var(--amber); }
 .brand {
   display: flex;
   align-items: center;
-  flex: 0 0 380px;
-  width: 380px;
-  max-width: 42%;
+  flex: 0 0 320px;
+  width: 320px;
+  max-width: 34%;
   min-width: 0;
 }
 .top.dock-folded .brand {
@@ -286,26 +286,32 @@ a { color: var(--amber); }
 
 /* Плашка — отдельная колонка и не рисуется поверх камер. Карточка не шире своей ячейки. */
 .layout {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  padding: 0.45rem 0.55rem 0.5rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 380px);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "stage stage"
+    "contour queue";
+  gap: 0.4rem;
+  padding: 0.4rem 0.5rem 0.45rem;
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 .contour {
+  grid-area: contour;
   flex: none;
   display: grid;
-  gap: 0.35rem;
-  padding: 0.4rem 0.6rem 0.45rem;
+  gap: 0.28rem;
+  align-content: start;
+  padding: 0.35rem 0.55rem 0.4rem;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
   min-width: 0;
 }
-.fleet-dash { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.fleet-dash { display: flex; flex-wrap: nowrap; gap: 0.35rem; overflow: hidden; }
 .fleet-dash article {
   min-width: 9rem;
   padding: 0.28rem 0.5rem;
@@ -315,7 +321,17 @@ a { color: var(--amber); }
 }
 .fleet-dash strong { display: block; }
 .fleet-dash article.alarm { box-shadow: inset 0 0 0 1px var(--rec); }
-.chips { display: flex; flex-wrap: wrap; gap: 0.28rem; list-style: none; margin: 0; padding: 0; }
+.chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.28rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.chips::-webkit-scrollbar { display: none; }
 .chips li {
   font-size: 0.7rem;
   padding: 0.12rem 0.42rem;
@@ -327,9 +343,10 @@ a { color: var(--amber); }
 .chips li.hot { color: #fff; background: var(--rec); }
 .event-strip { font-size: 0.78rem; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-row {
+  grid-area: stage;
   display: flex;
   flex: 1 1 auto;
-  gap: 0.8rem;
+  gap: 0.65rem;
   min-width: 0;
   min-height: 0;
 }
@@ -476,6 +493,7 @@ body:not(.local) #builders { display: none; }
   min-width: 0;
   max-height: none;
   object-fit: cover;
+  object-position: center;
   background: #000;
   display: block;
 }
@@ -525,9 +543,9 @@ body:not(.local) #builders { display: none; }
   box-shadow: var(--shadow);
 }
 .side {
-  flex: 0 0 380px;
-  width: 380px;
-  max-width: 42%;
+  flex: 0 0 320px;
+  width: 320px;
+  max-width: 34%;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -549,10 +567,11 @@ body:not(.local) #builders { display: none; }
 #vesselSlots button[type="submit"]:hover { border-color: transparent; filter: brightness(1.06); }
 .dock h2:not(:first-child) { margin-top: 1.15rem; }
 .queue-bar {
+  grid-area: queue;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.3rem;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -775,7 +794,11 @@ dialog::backdrop { background: rgba(4, 8, 12, 0.78); }
 }
 @media (max-width: 1180px) {
   .split { grid-template-columns: 1fr; }
-  #watch.layout { overflow: auto; }
+  #watch.layout {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
   .stage-row { flex-direction: column; flex: none; }
   .wall { order: -1; overflow: visible; grid-template-columns: 1fr 1fr 1fr 1fr; grid-template-rows: none; }
   .wall.fleet { grid-template-columns: 1fr 1fr; grid-template-rows: none; }
