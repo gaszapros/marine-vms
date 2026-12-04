@@ -1,7 +1,7 @@
 /* Контур наблюдения: класс, трек, движение и события по кадру. */
 window.Sense = (() => {
   const cameras = new Map();
-  const COOL = 25000;
+  const COOL = 20000;
 
   function iou(left, right) {
     const x1 = Math.max(left.x, right.x);
@@ -13,8 +13,32 @@ window.Sense = (() => {
     return union <= 0 ? 0 : inter / union;
   }
 
+  function family(category) {
+    if (category === "car" || category === "freight") return "ground";
+    if (category === "aerial" || category === "drone") return "air";
+    return category;
+  }
+
+  function near(left, right) {
+    const dx = left.x + left.w / 2 - (right.x + right.w / 2);
+    const dy = left.y + left.h / 2 - (right.y + right.h / 2);
+    return Math.hypot(dx, dy) < Math.max(left.w, left.h, right.w, right.h) * 1.4;
+  }
+
   function blank(id) {
-    return { id, tracks: [], next: 1, counts: [], lastAnomaly: 0, sent: new Map() };
+    return {
+      id,
+      vesselId: "",
+      vesselName: "",
+      tracks: [],
+      next: 1,
+      counts: [],
+      busy: 0,
+      anomaly: "",
+      anomalyAt: 0,
+      sent: new Map(),
+      seq: 0,
+    };
   }
 
   function allow(state, key, now) {
@@ -24,37 +48,41 @@ window.Sense = (() => {
     return true;
   }
 
+  function phrase(motion) {
+    if (!motion) return "";
+    if (motion.character === "стоит") return "стоит на месте";
+    return `${motion.character}, ${motion.direction}, ${motion.pace}`;
+  }
+
   function motionOf(track) {
-    const trail = track.trail;
-    if (trail.length < 3) return null;
+    const trail = track.trail.slice(-6);
+    if (trail.length < 4) return null;
     const first = trail[0];
     const last = trail[trail.length - 1];
-    const dt = Math.max(0.2, (last.t - first.t) / 1000);
+    const dt = Math.max(0.4, (last.t - first.t) / 1000);
     const dx = (last.x - first.x) / dt;
     const dy = (last.y - first.y) / dt;
     const speed = Math.hypot(dx, dy);
-    const grown = last.h > first.h * 1.18;
-    const shrunk = last.h < first.h * 0.82;
-    let character = "проходит";
-    if (speed < 0.015) character = "стоит";
-    else if (grown) character = "приближается";
-    else if (shrunk) character = "удаляется";
-    let direction = "на месте";
-    if (speed >= 0.015) {
-      const horizontal = Math.abs(dx) >= Math.abs(dy);
-      if (horizontal) direction = dx > 0 ? "вправо" : "влево";
-      else direction = dy > 0 ? "вниз" : "вверх";
-      if (Math.abs(dx) > 0.02 && Math.abs(dy) > 0.02) {
-        direction = `${dx > 0 ? "вправо" : "влево"}-${dy > 0 ? "вниз" : "вверх"}`;
-      }
+    const grown = last.h > first.h * 1.22;
+    const shrunk = last.h < first.h * 0.78;
+    if (speed < 0.02) {
+      return { character: "стоит", direction: "на месте", pace: "без хода", speed, dx, dy };
     }
-    const pace = speed < 0.04 ? "медленно" : speed < 0.12 ? "ровно" : "быстро";
+    let character = "проходит";
+    if (grown) character = "приближается";
+    else if (shrunk) character = "удаляется";
+    let direction = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? "вправо" : "влево") : (dy > 0 ? "вниз" : "вверх");
+    if (Math.abs(dx) > 0.025 && Math.abs(dy) > 0.025) {
+      direction = `${dx > 0 ? "вправо" : "влево"}-${dy > 0 ? "вниз" : "вверх"}`;
+    }
+    const pace = speed < 0.05 ? "медленно" : speed < 0.12 ? "ровно" : "быстро";
     return { character, direction, pace, speed, dx, dy };
   }
 
-  function event(track, cam, now, kind, title, severity) {
+  function makeEvent(state, track, cam, now, kind, title, severity) {
+    state.seq += 1;
     return {
-      id: `ev-${now}-${track.id}-${kind}`,
+      id: `ev-${now}-${track.id}-${kind}-${state.seq}`,
       at: now,
       kind,
       title,
@@ -69,20 +97,36 @@ window.Sense = (() => {
     };
   }
 
+  function activityOf(track, tracks) {
+    if (track.category !== "person" || !track.motion || track.hits < 5) return "";
+    if (tracks.some((other) => other !== track && other.category === "vessel" && (iou(track, other) > 0.01 || near(track, other)))) return "у борта";
+    if (tracks.some((other) => other !== track && other.category === "freight" && (iou(track, other) > 0.01 || near(track, other)))) return "у груза";
+    if (track.motion.character === "стоит") return "стоит";
+    return `идёт ${track.motion.direction}`;
+  }
+
+  function inSky(track) {
+    return track.y + track.h / 2 < 0.48;
+  }
+
   function observe(cam, objects, now) {
     const state = cameras.get(cam.id) || blank(cam.id);
+    state.vesselId = cam.vesselId || "";
+    state.vesselName = cam.vesselName || "";
     cameras.set(cam.id, state);
     const used = new Set();
     for (const track of state.tracks) {
       let best = -1;
-      let bestScore = 0.2;
+      let bestScore = 0;
       objects.forEach((obj, index) => {
-        if (used.has(index) || obj.category !== track.category) return;
+        if (used.has(index)) return;
         const score = iou(track, obj);
-        if (score > bestScore) {
-          bestScore = score;
-          best = index;
-        }
+        const same = obj.category === track.category;
+        const kin = family(obj.category) === family(track.category);
+        const ok = (same && score > 0.18) || (kin && score > 0.28) || score > 0.5;
+        if (!ok || score <= bestScore) return;
+        bestScore = score;
+        best = index;
       });
       if (best < 0) continue;
       used.add(best);
@@ -91,11 +135,13 @@ window.Sense = (() => {
       track.y = obj.y;
       track.w = obj.w;
       track.h = obj.h;
+      track.category = obj.category;
       track.label = obj.label;
+      track.score = obj.score || 0;
       track.seen = now;
       track.hits += 1;
       track.trail.push({ x: obj.x + obj.w / 2, y: obj.y + obj.h / 2, h: obj.h, t: now });
-      if (track.trail.length > 12) track.trail.shift();
+      if (track.trail.length > 14) track.trail.shift();
     }
     objects.forEach((obj, index) => {
       if (used.has(index)) return;
@@ -103,6 +149,7 @@ window.Sense = (() => {
         id: state.next,
         category: obj.category,
         label: obj.label,
+        score: obj.score || 0,
         x: obj.x,
         y: obj.y,
         w: obj.w,
@@ -112,58 +159,82 @@ window.Sense = (() => {
         hits: 1,
         trail: [{ x: obj.x + obj.w / 2, y: obj.y + obj.h / 2, h: obj.h, t: now }],
         told: {},
+        closing: 0,
+        moved: false,
+        operation: "",
+        activity: "",
+        maritime: "",
+        aerial: "",
       });
       state.next += 1;
     });
-    state.tracks = state.tracks.filter((track) => now - track.seen < 1800);
+    state.tracks = state.tracks.filter((track) => now - track.seen < 2500);
     const events = [];
     for (const track of state.tracks) {
       const motion = motionOf(track);
       track.motion = motion;
-      if (track.hits === 2 && allow(state, `${track.id}:object`, now)) {
-        events.push(event(track, cam, now, "object", `Объект ${track.id}: ${track.label}`, "info"));
+      if (motion && motion.character === "проходит" && motion.speed >= 0.04) track.moved = true;
+      if (motion && motion.character === "приближается") track.closing += 1;
+      else if (motion && motion.character === "удаляется") track.closing = Math.max(0, track.closing - 1);
+      track.activity = activityOf(track, state.tracks);
+      track.operation = "";
+      track.maritime = "";
+      track.aerial = "";
+      if (track.hits === 4 && allow(state, `${track.id}:object`, now)) {
+        events.push(makeEvent(state, track, cam, now, "object", `${track.label} ${track.id}`, "info"));
       }
-      if (track.hits >= 4 && motion && !track.told.motion && allow(state, `${track.id}:motion`, now)) {
-        track.told.motion = true;
-        events.push(event(
-          track,
-          cam,
-          now,
-          "motion",
-          `${track.label} ${track.id}: ${motion.character}, ${motion.direction}, ${motion.pace}`,
-          "info",
-        ));
+      if (track.hits >= 5 && motion && track.told.motion !== motion.character && allow(state, `${track.id}:motion:${motion.character}`, now)) {
+        track.told.motion = motion.character;
+        events.push(makeEvent(state, track, cam, now, "motion", `${track.label} ${track.id}: ${phrase(motion)}`, "info"));
       }
-      if (track.category === "person" && track.hits >= 4 && motion && !track.told.activity && allow(state, `${track.id}:activity`, now)) {
-        track.told.activity = true;
-        const action = motion.character === "стоит" ? "стоит" : `идёт ${motion.direction}`;
-        events.push(event(track, cam, now, "activity", `Человек ${track.id}: ${action}`, "watch"));
+      if (track.activity && track.told.activity !== track.activity && allow(state, `${track.id}:activity:${track.activity}`, now)) {
+        track.told.activity = track.activity;
+        events.push(makeEvent(state, track, cam, now, "activity", `Человек ${track.id}: ${track.activity}`, "watch"));
       }
-      const cargo = track.category === "freight" || track.category === "vessel";
-      if (cargo && motion && (motion.character === "приближается" || motion.character === "стоит") && track.hits >= 5 && !track.told.operation && allow(state, `${track.id}:operation`, now)) {
-        track.told.operation = true;
-        const title = track.category === "freight" ? `Грузовая операция, объект ${track.id}` : `Швартовная операция, объект ${track.id}`;
-        events.push(event(track, cam, now, "operation", title, "watch"));
+      if (track.category === "vessel" && track.closing >= 3 && motion && motion.character === "стоит") track.operation = "Швартовка";
+      else if (track.category === "vessel" && motion && motion.character === "проходит" && track.hits >= 6 && track.closing < 2) track.operation = "Судно на ходу";
+      else if (track.category === "freight" && track.moved && motion && motion.character === "стоит" && track.hits >= 6) track.operation = "Грузовая операция";
+      if (track.operation && track.told.operation !== track.operation && allow(state, `${track.id}:operation:${track.operation}`, now)) {
+        track.told.operation = track.operation;
+        events.push(makeEvent(state, track, cam, now, "operation", `${track.operation}, ${track.label} ${track.id}`, "watch"));
       }
-      if (track.category === "vessel" && motion && (motion.pace === "быстро" || motion.character === "приближается") && track.w * track.h > 0.015 && !track.told.maritime && allow(state, `${track.id}:maritime`, now)) {
-        track.told.maritime = true;
-        events.push(event(track, cam, now, "maritime", `Сближение судна ${track.id}`, "alarm"));
+      const area = track.w * track.h;
+      const closing = track.closing >= 4 && motion && motion.character === "приближается";
+      const rushing = motion && motion.pace === "быстро" && motion.character !== "удаляется" && motion.character !== "стоит";
+      if (track.category === "vessel" && area > 0.02 && track.hits >= 8 && (closing || rushing)) {
+        track.maritime = "Сближение судна";
+        if (track.told.maritime !== track.maritime && allow(state, `${track.id}:maritime`, now)) {
+          track.told.maritime = track.maritime;
+          events.push(makeEvent(state, track, cam, now, "maritime", `Сближение судна ${track.id}`, "alarm"));
+        }
       }
-      if ((track.category === "aerial" || track.category === "drone") && track.hits === 2 && allow(state, `${track.id}:aerial`, now)) {
-        const title = track.category === "drone" ? `Беспилотник ${track.id}` : `Воздушный объект ${track.id}`;
-        events.push(event(track, cam, now, "aerial", title, "alarm"));
+      if ((track.category === "aerial" || track.category === "drone") && inSky(track) && track.hits >= 6) {
+        track.aerial = track.category === "drone" ? "Беспилотник" : "Воздушный объект";
+        if (!track.told.aerial && allow(state, `${track.id}:aerial`, now)) {
+          track.told.aerial = true;
+          events.push(makeEvent(state, track, cam, now, "aerial", `${track.aerial} ${track.id}`, "alarm"));
+        }
+      }
+      const fastVessel = state.tracks.find((other) => other.category === "vessel" && other.motion && other.motion.speed >= 0.08);
+      if (track.category === "person" && fastVessel && (iou(track, fastVessel) > 0.01 || near(track, fastVessel)) && allow(state, `${track.id}:miss`, now)) {
+        state.anomaly = "Человек рядом с идущим судном";
+        state.anomalyAt = now;
+        events.push(makeEvent(state, track, cam, now, "anomaly", state.anomaly, "watch"));
       }
     }
     state.counts.push(objects.length);
-    if (state.counts.length > 8) state.counts.shift();
+    if (state.counts.length > 10) state.counts.shift();
     const mean = state.counts.reduce((sum, value) => sum + value, 0) / state.counts.length;
-    if (objects.length >= mean + 4 && objects.length >= 5 && now - state.lastAnomaly > 60000 && allow(state, "anomaly", now)) {
-      state.lastAnomaly = now;
+    if (objects.length >= 8 && objects.length >= mean + 5) state.busy += 1;
+    else state.busy = 0;
+    if (state.busy >= 3 && allow(state, "anomaly-count", now)) {
+      state.anomaly = `Резкий рост объектов: ${objects.length}`;
+      state.anomalyAt = now;
       events.push({
-        id: `ev-${now}-anomaly`,
+        id: `ev-${now}-anomaly-${state.seq}`,
         at: now,
         kind: "anomaly",
-        title: `Необычное число объектов: ${objects.length}`,
+        title: state.anomaly,
         severity: "alarm",
         category: "",
         label: "",
@@ -174,29 +245,14 @@ window.Sense = (() => {
         vesselName: cam.vesselName || "",
       });
     }
-    const moving = state.tracks.filter((track) => track.motion && track.motion.speed >= 0.04);
-    const left = moving.some((track) => track.motion.dx < -0.03);
-    const right = moving.some((track) => track.motion.dx > 0.03);
-    if (left && right && allow(state, "cross", now)) {
-      events.push({
-        id: `ev-${now}-cross`,
-        at: now,
-        kind: "anomaly",
-        title: "Встречное движение в одном кадре",
-        severity: "watch",
-        category: "",
-        label: "",
-        trackId: 0,
-        cameraId: cam.id,
-        cameraName: cam.name,
-        vesselId: cam.vesselId || "",
-        vesselName: cam.vesselName || "",
-      });
-    }
-    return { tracks: state.tracks.map(copyTrack), events };
+    if (state.anomaly && now - state.anomalyAt > 20000) state.anomaly = "";
+    return { tracks: state.tracks.filter((track) => track.hits >= 2).map(copyTrack), events, row: rowOf(state, now) };
   }
 
   function copyTrack(track) {
+    const hot = Boolean(track.maritime || track.aerial);
+    const caption = track.maritime || track.aerial || track.operation || track.activity
+      || (track.motion ? phrase(track.motion) : "");
     return {
       id: track.id,
       category: track.category,
@@ -207,14 +263,51 @@ window.Sense = (() => {
       h: track.h,
       trail: track.trail.map((point) => ({ x: point.x, y: point.y })),
       direction: track.motion ? track.motion.direction : "",
+      caption,
+      hot,
+    };
+  }
+
+  function rowOf(state, now) {
+    const tracks = state.tracks.filter((track) => track.hits >= 2 && now - track.seen < 1600);
+    const classes = [];
+    for (const track of tracks) {
+      if (!classes.includes(track.label)) classes.push(track.label);
+    }
+    const conditions = [];
+    for (const track of tracks) {
+      if (track.maritime) conditions.push({ hot: true, text: `${track.maritime} ${track.id}` });
+      if (track.aerial) conditions.push({ hot: true, text: `${track.aerial} ${track.id}` });
+      if (track.operation) conditions.push({ hot: false, text: track.operation });
+      if (track.activity) conditions.push({ hot: false, text: `Человек: ${track.activity}` });
+    }
+    if (state.anomaly) conditions.push({ hot: state.anomaly.startsWith("Резкий"), text: state.anomaly });
+    const counts = {};
+    for (const track of tracks) counts[track.label] = (counts[track.label] || 0) + 1;
+    const summary = Object.entries(counts).map(([label, count]) => `${label} ${count}`).join(", ");
+    const line = conditions.length ? conditions.map((item) => item.text).slice(0, 2).join(" · ") : summary;
+    return {
+      cameraId: state.id,
+      vesselId: state.vesselId,
+      vesselName: state.vesselName,
+      detect: tracks.length,
+      classes,
+      motion: tracks.filter((track) => track.motion && track.motion.character !== "стоит").length,
+      still: tracks.filter((track) => track.motion && track.motion.character === "стоит").length,
+      activity: tracks.filter((track) => track.activity).length,
+      operation: tracks.filter((track) => track.operation).length,
+      maritime: tracks.filter((track) => track.maritime).length,
+      aerial: tracks.filter((track) => track.aerial).length,
+      anomaly: state.anomaly ? 1 : 0,
+      conditions,
+      line,
     };
   }
 
   function snapshot() {
+    const now = Date.now();
     const rows = [];
-    for (const [cameraId, state] of cameras) {
-      rows.push({ cameraId, tracks: state.tracks.length });
-    }
+    for (const state of cameras.values()) rows.push(rowOf(state, now));
     return rows;
   }
 
@@ -222,5 +315,5 @@ window.Sense = (() => {
     cameras.clear();
   }
 
-  return { observe, snapshot, reset };
+  return { observe, snapshot, reset, phrase };
 })();

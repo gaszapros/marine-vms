@@ -1592,10 +1592,21 @@ function loadNotices() {
   return Array.isArray(items) ? items : [];
 }
 
+function pruneWatchMemory() {
+  const now = Date.now();
+  const events = loadEvents().filter((item) => now - item.at < 6 * 60 * 60 * 1000).slice(0, 200);
+  localStorage.setItem(EVENT_KEY, JSON.stringify(events));
+  const notices = loadNotices().filter((item) => now - item.at < 2 * 60 * 60 * 1000).slice(0, 40);
+  localStorage.setItem(NOTICE_KEY, JSON.stringify(notices));
+}
+
 function rememberEvent(item) {
   const items = [item, ...loadEvents()].slice(0, 200);
   localStorage.setItem(EVENT_KEY, JSON.stringify(items));
   if (item.severity === "info") return;
+  const notices = loadNotices();
+  const duplicate = notices.some((notice) => !notice.acked && notice.title === item.title && notice.cameraName === item.cameraName && item.at - notice.at < 120000);
+  if (duplicate) return;
   const notice = {
     id: `nt-${item.id}`,
     eventId: item.id,
@@ -1607,7 +1618,7 @@ function rememberEvent(item) {
     acked: false,
     channel: "вахта",
   };
-  localStorage.setItem(NOTICE_KEY, JSON.stringify([notice, ...loadNotices()].slice(0, 80)));
+  localStorage.setItem(NOTICE_KEY, JSON.stringify([notice, ...notices].slice(0, 40)));
 }
 
 function recentEvents(ms = 15 * 60 * 1000) {
@@ -1629,16 +1640,28 @@ function paintTracks(card, tracks) {
   ctx.lineWidth = 2;
   ctx.font = "12px sans-serif";
   for (const track of tracks) {
-    ctx.strokeStyle = TRACK_COLOR[track.category] || "#043656";
-    ctx.strokeRect(track.x * width, track.y * height, Math.max(8, track.w * width), Math.max(8, track.h * height));
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.fillText(`${track.id} ${track.label}`, track.x * width, Math.max(12, track.y * height - 4));
+    const color = track.hot ? "#d92d2d" : (TRACK_COLOR[track.category] || "#043656");
+    const x = track.x * width;
+    const y = track.y * height;
+    const boxW = Math.max(8, track.w * width);
+    const boxH = Math.max(8, track.h * height);
+    ctx.strokeStyle = color;
+    ctx.strokeRect(x, y, boxW, boxH);
+    const text = `${track.id} ${track.label}${track.caption ? ` · ${track.caption}` : ""}`;
+    const pad = 4;
+    const textW = Math.min(ctx.measureText(text).width, boxW + 80);
+    const top = Math.max(16, y);
+    ctx.fillStyle = color;
+    ctx.fillRect(x, top - 16, textW + pad * 2, 16);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(text, x + pad, top - 4, textW);
+    ctx.strokeStyle = color;
     ctx.beginPath();
     track.trail.forEach((point, index) => {
-      const x = point.x * width;
-      const y = point.y * height;
-      if (index === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const px = point.x * width;
+      const py = point.y * height;
+      if (index === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
     });
     ctx.stroke();
   }
@@ -1653,6 +1676,7 @@ function takeScene(cam, card, objects) {
     vesselName: cam.vesselName || cam.location || "",
   }, objects, Date.now());
   paintTracks(card, scene.tracks);
+  paintScene(card, scene.row);
   if (!scene.events.length) {
     renderContourSoon();
     return;
@@ -1671,46 +1695,72 @@ function renderContourSoon() {
   }, 700);
 }
 
+function paintScene(card, row) {
+  const node = card.querySelector(".scene");
+  if (!node) return;
+  const hot = Boolean(row && row.conditions.some((item) => item.hot));
+  node.classList.toggle("hot", hot);
+  node.textContent = row && row.line ? row.line : "";
+}
+
+const KIND_NAME = {
+  object: "Объект",
+  motion: "Движение",
+  activity: "Действие",
+  operation: "Операция",
+  maritime: "Море",
+  aerial: "Воздух",
+  anomaly: "Аномалия",
+};
+
 function renderContour() {
   const chips = document.querySelector("#contourChips");
   const dash = document.querySelector("#fleetDash");
   const strip = document.querySelector("#eventStrip");
   if (!chips || !dash || !strip) return;
-  const events = recentEvents();
-  const notices = loadNotices().filter((item) => item.at >= Date.now() - 15 * 60 * 1000);
   const live = window.Sense ? Sense.snapshot() : [];
-  const tracks = live.reduce((sum, row) => sum + row.tracks, 0);
-  const count = (kind) => events.filter((item) => item.kind === kind).length;
+  const sum = (key) => live.reduce((total, row) => total + (row[key] || 0), 0);
+  const classes = [];
+  for (const row of live) {
+    for (const name of row.classes || []) {
+      if (!classes.includes(name)) classes.push(name);
+    }
+  }
+  const notices = loadNotices().filter((item) => !item.acked && item.at >= Date.now() - 20 * 60 * 1000);
   const hot = new Set(["maritime", "aerial", "anomaly"]);
   const values = {
-    detect: tracks,
-    class: tracks,
-    track: tracks,
-    motion: count("motion"),
-    activity: count("activity"),
-    operation: count("operation"),
-    maritime: count("maritime"),
-    aerial: count("aerial"),
-    anomaly: count("anomaly"),
-    notice: notices.length,
-    base: loadEvents().length,
-    fleet: loadFleet().vessels.length,
+    detect: String(sum("detect")),
+    class: classes.length ? classes.join(", ") : "0",
+    track: String(sum("detect")),
+    motion: String(sum("motion")),
+    activity: String(sum("activity")),
+    operation: String(sum("operation")),
+    maritime: String(sum("maritime")),
+    aerial: String(sum("aerial")),
+    anomaly: String(sum("anomaly")),
+    notice: String(notices.length),
+    base: String(loadEvents().length),
+    fleet: String(loadFleet().vessels.length),
   };
   chips.innerHTML = CONTOUR.map(([id, title]) => {
-    const value = values[id] || 0;
-    const cls = hot.has(id) && value ? "hot" : value ? "on" : "";
-    return `<li class="${cls}">${escapeHtml(title)} ${value}</li>`;
+    const value = values[id] || "0";
+    const on = value !== "0";
+    const cls = hot.has(id) && on ? "hot" : on ? "on" : "";
+    return `<li class="${cls}">${escapeHtml(title)} ${escapeHtml(value)}</li>`;
   }).join("");
   const fleet = loadFleet();
   dash.innerHTML = fleet.vessels.map((vessel) => {
-    const rows = events.filter((item) => item.vesselId === vessel.id);
-    const alarm = rows.some((item) => item.severity === "alarm");
-    const text = rows.length ? rows.slice(0, 2).map((item) => item.title).join(" · ") : "тихо";
-    return `<article class="${alarm ? "alarm" : ""}"><strong>${escapeHtml(vessel.name)}</strong><span>${escapeHtml(text)}</span></article>`;
+    const rows = live.filter((row) => row.vesselId === vessel.id);
+    const detect = rows.reduce((total, row) => total + row.detect, 0);
+    const conditions = rows.flatMap((row) => row.conditions || []);
+    const alarm = conditions.some((item) => item.hot);
+    const text = !detect ? "тихо" : conditions.length ? conditions.map((item) => item.text).slice(0, 3).join(" · ") : rows.map((row) => row.line).filter(Boolean).slice(0, 2).join(" · ");
+    return `<article class="${alarm ? "alarm" : ""}"><strong>${escapeHtml(vessel.name)}</strong><span>${escapeHtml(text || "тихо")}</span></article>`;
   }).join("");
-  const latest = loadEvents().slice(0, 3);
-  strip.textContent = latest.length
-    ? latest.map((item) => `${item.vesselName || item.cameraName}: ${item.title}`).join("   ·   ")
+  const latest = loadEvents().filter((item) => item.kind !== "object").slice(0, 3);
+  const shown = latest.length ? latest : loadEvents().slice(0, 3);
+  strip.textContent = shown.length
+    ? shown.map((item) => `${KIND_NAME[item.kind] || "Событие"} · ${item.vesselName || item.cameraName}: ${item.title}`).join("   ·   ")
     : "Событий пока нет.";
 }
 
@@ -1727,7 +1777,7 @@ function showPublicCameras() {
     card.className = "card";
     card.dataset.camera = cam.id;
     card.dataset.role = cam.role || "";
-    const header = `<header><div><strong></strong><small class="place"></small></div><span class="signal"></span></header>`;
+    const header = `<header><div><strong></strong><small class="place"></small><em class="scene"></em></div><span class="signal"></span></header>`;
     if (!cam.src) {
       card.classList.add("slot-wait");
       card.innerHTML = `<div class="stage slot-empty"><p>Нет потока</p></div>${header}`;
@@ -2313,7 +2363,7 @@ function renderAlarm() {
   const zone = document.querySelector("#alarmZone");
   if (!zone) return;
   if (publicMode) {
-    const notices = loadNotices().filter((item) => !item.acked && item.severity === "alarm");
+    const notices = loadNotices().filter((item) => !item.acked && item.severity === "alarm" && item.at >= Date.now() - 20 * 60 * 1000);
     if (notices.length) {
       const first = notices[0];
       paintAlarm(zone, {
@@ -2525,7 +2575,9 @@ setInterval(paintClock, 1000);
 reloadConfig().catch(() => {}).finally(tick);
 setInterval(tick, 1500);
 refreshSharedFleet();
+pruneWatchMemory();
 renderContour();
+renderAlarm();
 setInterval(refreshSharedFleet, 15000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refreshSharedFleet();

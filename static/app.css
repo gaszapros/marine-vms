@@ -532,6 +532,16 @@ body:not(.local) #builders { display: none; }
 .card header strong { display: block; font-weight: 650; letter-spacing: 0.01em; }
 .card header .place { display: block; margin-top: 0.12rem; color: var(--muted); font-size: 0.75rem; }
 .card header .place:empty { display: none; }
+.card header .scene {
+  display: block;
+  margin-top: 0.08rem;
+  color: var(--ink);
+  font-style: normal;
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+.card header .scene:empty { display: none; }
+.card header .scene.hot { color: var(--rec); }
 .meta { color: var(--muted); padding-top: 0; }
 .dot { color: var(--rec); font-weight: 700; }
 

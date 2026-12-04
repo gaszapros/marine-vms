@@ -199,11 +199,19 @@ window.HeavyWatch = (() => {
       const objectness = data[base + 4];
       if (objectness < 0.2) continue;
       let best = null;
+      let second = null;
       for (const kind of KINDS) {
         const score = objectness * data[base + 5 + kind.id];
-        if (!best || score > best.score) best = { kind, score };
+        if (!best || score > best.score) {
+          second = best;
+          best = { kind, score };
+        } else if (!second || score > second.score) second = { kind, score };
       }
-      if (!best || best.score < 0.35) continue;
+      if (best && best.kind.category === "aerial" && second && second.kind.category !== "aerial" && second.score > best.score * 0.75) {
+        best = second;
+      }
+      const least = { person: 0.3, car: 0.4, aerial: 0.62, freight: 0.4, vessel: 0.45 };
+      if (!best || best.score < (least[best.kind.category] || 0.4)) continue;
       const centerX = (data[base] + anchors.gx[i]) * anchors.step[i];
       const centerY = (data[base + 1] + anchors.gy[i]) * anchors.step[i];
       const boxW = Math.exp(data[base + 2]) * anchors.step[i];
@@ -212,12 +220,17 @@ window.HeavyWatch = (() => {
       const h = boxH / sample.scaleY / sample.height;
       const x = (centerX - boxW / 2) / sample.scaleX / sample.width;
       const y = (centerY - boxH / 2) / sample.scaleY / sample.height;
-      if (w < 0.012 || h < 0.012 || w > 0.92 || h > 0.92) continue;
+      const minSide = best.kind.category === "person" ? 0.008 : 0.016;
+      if (w < minSide || h < minSide || w > 0.9 || h > 0.9) continue;
       let category = best.kind.category;
       let label = best.kind.label;
-      if (category === "aerial" && w < 0.08 && h < 0.08) {
-        category = "drone";
-        label = "беспилотник";
+      const midY = y + h / 2;
+      if (category === "aerial") {
+        if (midY > 0.48) continue;
+        if (w < 0.07 && h < 0.07 && midY < 0.4 && best.score >= 0.55) {
+          category = "drone";
+          label = "беспилотник";
+        }
       }
       found.push({ category, label, score: best.score, x, y, w, h });
     }
