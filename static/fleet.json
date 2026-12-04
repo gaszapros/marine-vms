@@ -1,27 +1,27 @@
 {
   "view": "fleet",
   "selected": "vessel-1",
-  "savedAt": 1794759449131,
+  "savedAt": 1796415600000,
   "vessels": [
     {
       "id": "vessel-1",
       "name": "SHIP Name",
       "cameras": {
         "port-bow": {
-          "src": "https://5b5d5bdb0d55e.streamlock.net/live/camera_ga-ports.stream/playlist.m3u8",
-          "place": "Порт Саванна"
+          "src": "https://584b389d712f9.streamlock.net/live/steemar.stream/playlist.m3u8",
+          "place": "Харлинген, рыбацкая гавань"
         },
         "starboard-bow": {
-          "src": "https://5b8d2cbe62ad6.streamlock.net/hls/maassluis1.stream/playlist.m3u8?wowzatokenendtime=1794617942&wowzatokenhash=ULgrlQGJG6F_jtBKfXi5Yu7lp_MFcYgahapW2DDRgro=&wowzatokenstarttime=1794616082",
-          "place": "Харлинген, вход в порт"
+          "src": "https://584b389d712f9.streamlock.net/live/noorderpier.stream/playlist.m3u8",
+          "place": "Харлинген, северный пирс"
         },
         "port-stern": {
-          "src": "https://www.youtube.com/watch?v=pr2p_uvmXh8",
-          "place": "Харлинген, гавань"
+          "src": "https://584b389d712f9.streamlock.net/live/zuiderpier.stream/playlist.m3u8",
+          "place": "Харлинген, южный пирс"
         },
         "starboard-stern": {
-          "src": "https://584b389d712f9.streamlock.net/live/vt.stream/playlist.m3u8",
-          "place": "Харлинген, порт"
+          "src": "https://584b389d712f9.streamlock.net/live/binnenhaven.stream/playlist.m3u8",
+          "place": "Харлинген, внутренняя гавань"
         }
       }
     }

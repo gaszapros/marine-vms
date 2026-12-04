@@ -547,20 +547,20 @@ const CAMERA_ROLES = [
 
 const PORT_SLOTS = {
   "port-bow": {
-    place: "Порт Саванна",
-    src: "https://5b5d5bdb0d55e.streamlock.net/live/camera_ga-ports.stream/playlist.m3u8",
+    place: "Харлинген, рыбацкая гавань",
+    src: "https://584b389d712f9.streamlock.net/live/steemar.stream/playlist.m3u8",
   },
   "starboard-bow": {
-    place: "Харлинген, вход в порт",
-    src: "https://5b8d2cbe62ad6.streamlock.net/live2/ptz52.stream/playlist.m3u8",
+    place: "Харлинген, северный пирс",
+    src: "https://584b389d712f9.streamlock.net/live/noorderpier.stream/playlist.m3u8",
   },
   "port-stern": {
-    place: "Харлинген, гавань",
-    src: "https://584b389d712f9.streamlock.net/live/binnenhaven.stream/playlist.m3u8",
+    place: "Харлинген, южный пирс",
+    src: "https://584b389d712f9.streamlock.net/live/zuiderpier.stream/playlist.m3u8",
   },
   "starboard-stern": {
-    place: "Харлинген, порт",
-    src: "https://584b389d712f9.streamlock.net/live/vt.stream/playlist.m3u8",
+    place: "Харлинген, внутренняя гавань",
+    src: "https://584b389d712f9.streamlock.net/live/binnenhaven.stream/playlist.m3u8",
   },
 };
 
@@ -1816,18 +1816,12 @@ function showPublicCameras() {
       if (signal) signal.textContent = text;
     });
     if (!mounted.video) continue;
-    const canvas = document.createElement("canvas");
-    canvas.className = "tracks";
-    stage.appendChild(canvas);
     const video = mounted.video;
     watches.push({
       cameraId: cam.id,
       video,
       live() {
-        return true;
-      },
-      onScene(objects) {
-        takeScene(cam, card, objects);
+        return watchRules().some((rule) => rule.cameraId === cam.id && rule.enabled && rule.when === "heavy");
       },
       onMarks(count) {
         const matched = watchRules().filter((rule) => rule.cameraId === cam.id && rule.enabled && rule.when === "heavy" && count > 0);
@@ -2574,9 +2568,9 @@ paintClock();
 setInterval(paintClock, 1000);
 reloadConfig().catch(() => {}).finally(tick);
 setInterval(tick, 1500);
+localStorage.removeItem(EVENT_KEY);
+localStorage.removeItem(NOTICE_KEY);
 refreshSharedFleet();
-pruneWatchMemory();
-renderContour();
 renderAlarm();
 setInterval(refreshSharedFleet, 15000);
 document.addEventListener("visibilitychange", () => {

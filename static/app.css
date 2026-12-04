@@ -578,6 +578,7 @@ body:not(.local) #builders { display: none; }
 .dock h2:not(:first-child) { margin-top: 1.15rem; }
 .queue-bar {
   grid-area: queue;
+  grid-column: 1 / -1;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
