@@ -210,7 +210,7 @@ window.HeavyWatch = (() => {
       if (best && best.kind.category === "aerial" && second && second.kind.category !== "aerial" && second.score > best.score * 0.75) {
         best = second;
       }
-      const least = { person: 0.3, car: 0.4, aerial: 0.62, freight: 0.4, vessel: 0.45 };
+      const least = { person: 0.5, car: 0.55, aerial: 0.72, freight: 0.55, vessel: 0.62 };
       if (!best || best.score < (least[best.kind.category] || 0.4)) continue;
       const centerX = (data[base] + anchors.gx[i]) * anchors.step[i];
       const centerY = (data[base + 1] + anchors.gy[i]) * anchors.step[i];

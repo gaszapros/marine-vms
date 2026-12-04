@@ -99,17 +99,91 @@ window.Sense = (() => {
 
   function activityOf(track, tracks) {
     if (track.category !== "person" || !track.motion || track.hits < 5) return "";
-    if (tracks.some((other) => other !== track && other.category === "vessel" && (iou(track, other) > 0.01 || near(track, other)))) return "у борта";
-    if (tracks.some((other) => other !== track && other.category === "freight" && (iou(track, other) > 0.01 || near(track, other)))) return "у груза";
+    const solid = tracks.filter((other) => other.hits >= 4);
+    if (solid.some((other) => other !== track && other.category === "vessel" && (iou(track, other) > 0.01 || near(track, other)))) return "у борта";
+    if (solid.some((other) => other !== track && other.category === "freight" && (iou(track, other) > 0.01 || near(track, other)))) return "у груза";
     if (track.motion.character === "стоит") return "стоит";
     return `идёт ${track.motion.direction}`;
   }
 
   function inSky(track) {
-    return track.y + track.h / 2 < 0.48;
+    return track.y + track.h / 2 < 0.42;
+  }
+
+  function plausible(box) {
+    const ratio = box.w / Math.max(box.h, 0.001);
+    const midY = box.y + box.h / 2;
+    if (box.w <= 0 || box.h <= 0) return false;
+    if (box.category === "vessel") {
+      if (box.score < 0.62) return false;
+      if (ratio < 1.45 || ratio > 4.8) return false;
+      if (box.h < 0.04 || box.h > 0.32 || box.w > 0.42) return false;
+      if (midY < 0.28 || midY > 0.92) return false;
+      return true;
+    }
+    if (box.category === "person") {
+      if (box.score < 0.5) return false;
+      if (ratio > 0.72) return false;
+      if (box.h < 0.05 || box.h > 0.55 || box.w > 0.16) return false;
+      return true;
+    }
+    if (box.category === "car") {
+      if (box.score < 0.55) return false;
+      if (ratio < 1.05 || ratio > 2.8) return false;
+      if (box.w < 0.035 || box.w > 0.22 || box.h > 0.16) return false;
+      return true;
+    }
+    if (box.category === "freight") {
+      if (box.score < 0.55) return false;
+      if (ratio < 1.0 || ratio > 3.2) return false;
+      if (box.w < 0.05 || box.w > 0.36 || box.h > 0.28) return false;
+      return true;
+    }
+    if (box.category === "aerial" || box.category === "drone") {
+      if (box.score < 0.72) return false;
+      if (midY > 0.36) return false;
+      if (box.w < 0.015 || box.h < 0.015 || box.w > 0.1 || box.h > 0.1) return false;
+      return true;
+    }
+    return false;
+  }
+
+  function dropQuay(boxes) {
+    const vessels = boxes.filter((box) => box.category === "vessel");
+    const rest = boxes.filter((box) => box.category !== "vessel");
+    const drop = new Set();
+    const mid = (box) => box.y + box.h / 2;
+    for (let i = 0; i < vessels.length; i += 1) {
+      const band = [i];
+      for (let j = i + 1; j < vessels.length; j += 1) {
+        const sameRow = Math.abs(mid(vessels[i]) - mid(vessels[j])) < 0.07;
+        const sameSize = Math.abs(vessels[i].h - vessels[j].h) < Math.max(vessels[i].h, vessels[j].h) * 0.5;
+        if (sameRow && sameSize) band.push(j);
+      }
+      if (band.length < 2) continue;
+      const xs = band.map((index) => vessels[index].x);
+      const span = Math.max(...xs) - Math.min(...xs);
+      if (span < 0.22) continue;
+      const strong = band.filter((index) => vessels[index].score >= 0.84);
+      if (strong.length === 1) {
+        band.forEach((index) => {
+          if (index !== strong[0]) drop.add(index);
+        });
+      } else band.forEach((index) => drop.add(index));
+    }
+    return rest.concat(vessels.filter((_, index) => !drop.has(index)));
+  }
+
+  function sanitize(objects) {
+    return dropQuay((objects || []).filter(plausible));
+  }
+
+  function confirmed(track) {
+    return track.hits >= 4 && track.stable >= 3;
   }
 
   function observe(cam, objects, now) {
+    objects = sanitize(objects);
     const state = cameras.get(cam.id) || blank(cam.id);
     state.vesselId = cam.vesselId || "";
     state.vesselName = cam.vesselName || "";
@@ -135,6 +209,8 @@ window.Sense = (() => {
       track.y = obj.y;
       track.w = obj.w;
       track.h = obj.h;
+      if (family(obj.category) === family(track.category)) track.stable += 1;
+      else track.stable = 1;
       track.category = obj.category;
       track.label = obj.label;
       track.score = obj.score || 0;
@@ -157,6 +233,7 @@ window.Sense = (() => {
         born: now,
         seen: now,
         hits: 1,
+        stable: 1,
         trail: [{ x: obj.x + obj.w / 2, y: obj.y + obj.h / 2, h: obj.h, t: now }],
         told: {},
         closing: 0,
@@ -180,7 +257,9 @@ window.Sense = (() => {
       track.operation = "";
       track.maritime = "";
       track.aerial = "";
-      if (track.hits === 4 && allow(state, `${track.id}:object`, now)) {
+      if (!confirmed(track)) continue;
+      if (!track.told.seen && allow(state, `${track.id}:object`, now)) {
+        track.told.seen = true;
         events.push(makeEvent(state, track, cam, now, "object", `${track.label} ${track.id}`, "info"));
       }
       if (track.hits >= 5 && motion && track.told.motion !== motion.character && allow(state, `${track.id}:motion:${motion.character}`, now)) {
@@ -246,7 +325,7 @@ window.Sense = (() => {
       });
     }
     if (state.anomaly && now - state.anomalyAt > 20000) state.anomaly = "";
-    return { tracks: state.tracks.filter((track) => track.hits >= 2).map(copyTrack), events, row: rowOf(state, now) };
+    return { tracks: state.tracks.filter(confirmed).map(copyTrack), events, row: rowOf(state, now) };
   }
 
   function copyTrack(track) {
@@ -269,7 +348,7 @@ window.Sense = (() => {
   }
 
   function rowOf(state, now) {
-    const tracks = state.tracks.filter((track) => track.hits >= 2 && now - track.seen < 1600);
+    const tracks = state.tracks.filter((track) => confirmed(track) && now - track.seen < 1600);
     const classes = [];
     for (const track of tracks) {
       if (!classes.includes(track.label)) classes.push(track.label);
