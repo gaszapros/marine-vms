@@ -6,6 +6,7 @@
     {
       "id": "vessel-1",
       "name": "SHIP Name",
+      "imo": "",
       "cameras": {
         "port-bow": {
           "src": "https://584b389d712f9.streamlock.net/live/steemar.stream/playlist.m3u8",
