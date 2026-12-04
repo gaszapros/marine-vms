@@ -25,6 +25,7 @@ window.HeavyWatch = (() => {
     default: { y0: 0.2, y1: 0.98, carH0: 0.03, carH1: 0.1, carW0: 0.02, carW1: 0.07, mul: 1.6, mild: 1.25, score: 0.28 },
   };
   let pixels = null;
+  let probe = null;
 
   function sheet() {
     if (pixels) return pixels;
@@ -33,6 +34,51 @@ window.HeavyWatch = (() => {
     scratch.height = INPUT;
     pixels = scratch.getContext("2d", { willReadFrequently: true });
     return pixels;
+  }
+
+  function probeContext() {
+    if (probe) return probe;
+    const scratch = document.createElement("canvas");
+    scratch.width = 96;
+    scratch.height = 54;
+    probe = scratch.getContext("2d", { willReadFrequently: true });
+    return probe;
+  }
+
+  function contentRect(video) {
+    const ctx = probeContext();
+    const width = ctx.canvas.width;
+    const height = ctx.canvas.height;
+    ctx.drawImage(video, 0, 0, width, height);
+    let data;
+    try {
+      data = ctx.getImageData(0, 0, width, height).data;
+    } catch (error) {
+      return { x: 0, y: 0, w: 1, h: 1 };
+    }
+    let minX = width;
+    let minY = height;
+    let maxX = 0;
+    let maxY = 0;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const offset = (y * width + x) * 4;
+        if (Math.max(data[offset], data[offset + 1], data[offset + 2]) < 16) continue;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+    if (maxX <= minX || maxY <= minY) return { x: 0, y: 0, w: 1, h: 1 };
+    const x0 = Math.max(0, (minX - 1) / width);
+    const y0 = Math.max(0, (minY - 1) / height);
+    const x1 = Math.min(1, (maxX + 2) / width);
+    const y1 = Math.min(1, (maxY + 2) / height);
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w < 0.2 || h < 0.2 || (w > 0.92 && h > 0.92)) return { x: 0, y: 0, w: 1, h: 1 };
+    return { x: x0, y: y0, w, h };
   }
 
   let generation = 0;
@@ -90,13 +136,18 @@ window.HeavyWatch = (() => {
   function letterbox(video) {
     const width = video.videoWidth;
     const height = video.videoHeight;
-    const ratio = Math.min(INPUT / height, INPUT / width);
-    const resizedW = Math.max(1, Math.round(width * ratio));
-    const resizedH = Math.max(1, Math.round(height * ratio));
+    const crop = contentRect(video);
+    const srcX = crop.x * width;
+    const srcY = crop.y * height;
+    const srcW = Math.max(1, crop.w * width);
+    const srcH = Math.max(1, crop.h * height);
+    const ratio = Math.min(INPUT / srcH, INPUT / srcW);
+    const resizedW = Math.max(1, Math.round(srcW * ratio));
+    const resizedH = Math.max(1, Math.round(srcH * ratio));
     const frame = sheet();
     frame.fillStyle = "rgb(114,114,114)";
     frame.fillRect(0, 0, INPUT, INPUT);
-    frame.drawImage(video, 0, 0, resizedW, resizedH);
+    frame.drawImage(video, srcX, srcY, srcW, srcH, 0, 0, resizedW, resizedH);
     let rgba;
     try {
       rgba = frame.getImageData(0, 0, INPUT, INPUT).data;
@@ -114,11 +165,25 @@ window.HeavyWatch = (() => {
     }
     return {
       input,
-      scaleX: resizedW / width,
-      scaleY: resizedH / height,
+      scaleX: resizedW / srcW,
+      scaleY: resizedH / srcH,
+      originX: srcX,
+      originY: srcY,
+      resizedW,
+      resizedH,
       width,
       height,
-      small: width < 480,
+      small: srcW < 480,
+    };
+  }
+
+  function sourceBox(centerX, centerY, boxW, boxH, sample) {
+    if (centerX > sample.resizedW + 4 || centerY > sample.resizedH + 4) return null;
+    return {
+      x: sample.originX + (centerX - boxW / 2) / sample.scaleX,
+      y: sample.originY + (centerY - boxH / 2) / sample.scaleY,
+      w: boxW / sample.scaleX,
+      h: boxH / sample.scaleY,
     };
   }
 
@@ -168,13 +233,9 @@ window.HeavyWatch = (() => {
       const centerY = (data[base + 1] + anchors.gy[i]) * anchors.step[i];
       const boxW = Math.exp(data[base + 2]) * anchors.step[i];
       const boxH = Math.exp(data[base + 3]) * anchors.step[i];
-      const box = {
-        x: (centerX - boxW / 2) / sample.scaleX,
-        y: (centerY - boxH / 2) / sample.scaleY,
-        w: boxW / sample.scaleX,
-        h: boxH / sample.scaleY,
-        score: Math.max(truck, bus),
-      };
+      const placed = sourceBox(centerX, centerY, boxW, boxH, sample);
+      if (!placed) continue;
+      const box = { ...placed, score: Math.max(truck, bus) };
       if (box.w > sample.width * 0.92 && box.h > sample.height * 0.92) continue;
       const yFrac = (box.y + box.h / 2) / sample.height;
       if (!matchesFormula(cameraId, yFrac, box.h / sample.height, box.w / sample.width, truck, car, bus)) continue;
@@ -210,16 +271,18 @@ window.HeavyWatch = (() => {
       if (best && best.kind.category === "aerial" && second && second.kind.category !== "aerial" && second.score > best.score * 0.75) {
         best = second;
       }
-      const least = { person: 0.5, car: 0.55, aerial: 0.72, freight: 0.55, vessel: 0.62 };
+      const least = { person: 0.42, car: 0.48, aerial: 0.72, freight: 0.48, vessel: 0.34 };
       if (!best || best.score < (least[best.kind.category] || 0.4)) continue;
       const centerX = (data[base] + anchors.gx[i]) * anchors.step[i];
       const centerY = (data[base + 1] + anchors.gy[i]) * anchors.step[i];
       const boxW = Math.exp(data[base + 2]) * anchors.step[i];
       const boxH = Math.exp(data[base + 3]) * anchors.step[i];
-      const w = boxW / sample.scaleX / sample.width;
-      const h = boxH / sample.scaleY / sample.height;
-      const x = (centerX - boxW / 2) / sample.scaleX / sample.width;
-      const y = (centerY - boxH / 2) / sample.scaleY / sample.height;
+      const placed = sourceBox(centerX, centerY, boxW, boxH, sample);
+      if (!placed) continue;
+      const w = placed.w / sample.width;
+      const h = placed.h / sample.height;
+      const x = placed.x / sample.width;
+      const y = placed.y / sample.height;
       const minSide = best.kind.category === "person" ? 0.008 : 0.016;
       if (w < minSide || h < minSide || w > 0.9 || h > 0.9) continue;
       let category = best.kind.category;

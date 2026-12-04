@@ -115,10 +115,11 @@ window.Sense = (() => {
     const midY = box.y + box.h / 2;
     if (box.w <= 0 || box.h <= 0) return false;
     if (box.category === "vessel") {
-      if (box.score < 0.62) return false;
-      if (ratio < 1.45 || ratio > 4.8) return false;
-      if (box.h < 0.04 || box.h > 0.32 || box.w > 0.42) return false;
-      if (midY < 0.28 || midY > 0.92) return false;
+      if (box.score < 0.34) return false;
+      if (ratio < 0.5 || ratio > 6.5) return false;
+      if (box.w < 0.012 || box.h < 0.012 || box.w > 0.75 || box.h > 0.72) return false;
+      if (midY < 0.12 || midY > 0.98) return false;
+      if (ratio > 5 && box.h < 0.05) return false;
       return true;
     }
     if (box.category === "person") {
@@ -152,24 +153,18 @@ window.Sense = (() => {
     const vessels = boxes.filter((box) => box.category === "vessel");
     const rest = boxes.filter((box) => box.category !== "vessel");
     const drop = new Set();
-    const mid = (box) => box.y + box.h / 2;
+    const flatEdge = (box) => box.w / Math.max(box.h, 0.001) > 3.4 && box.h < 0.055;
     for (let i = 0; i < vessels.length; i += 1) {
-      const band = [i];
       for (let j = i + 1; j < vessels.length; j += 1) {
-        const sameRow = Math.abs(mid(vessels[i]) - mid(vessels[j])) < 0.07;
-        const sameSize = Math.abs(vessels[i].h - vessels[j].h) < Math.max(vessels[i].h, vessels[j].h) * 0.5;
-        if (sameRow && sameSize) band.push(j);
+        const left = vessels[i].x <= vessels[j].x ? vessels[i] : vessels[j];
+        const right = left === vessels[i] ? vessels[j] : vessels[i];
+        const gap = right.x - (left.x + left.w);
+        const touching = gap < 0.03 || iou(vessels[i], vessels[j]) > 0.08;
+        if (flatEdge(vessels[i]) && flatEdge(vessels[j]) && touching) {
+          drop.add(i);
+          drop.add(j);
+        }
       }
-      if (band.length < 2) continue;
-      const xs = band.map((index) => vessels[index].x);
-      const span = Math.max(...xs) - Math.min(...xs);
-      if (span < 0.22) continue;
-      const strong = band.filter((index) => vessels[index].score >= 0.84);
-      if (strong.length === 1) {
-        band.forEach((index) => {
-          if (index !== strong[0]) drop.add(index);
-        });
-      } else band.forEach((index) => drop.add(index));
     }
     return rest.concat(vessels.filter((_, index) => !drop.has(index)));
   }
@@ -179,7 +174,7 @@ window.Sense = (() => {
   }
 
   function confirmed(track) {
-    return track.hits >= 4 && track.stable >= 3;
+    return track.hits >= 3 && track.stable >= 2;
   }
 
   function observe(cam, objects, now) {
@@ -197,7 +192,9 @@ window.Sense = (() => {
         const score = iou(track, obj);
         const same = obj.category === track.category;
         const kin = family(obj.category) === family(track.category);
-        const ok = (same && score > 0.18) || (kin && score > 0.28) || score > 0.5;
+        const dist = Math.hypot((track.x + track.w / 2) - (obj.x + obj.w / 2), (track.y + track.h / 2) - (obj.y + obj.h / 2));
+        const close = same && dist < Math.max(track.w, track.h, obj.w, obj.h, 0.03);
+        const ok = (same && (score > 0.15 || close)) || (kin && score > 0.28) || score > 0.5;
         if (!ok || score <= bestScore) return;
         bestScore = score;
         best = index;
