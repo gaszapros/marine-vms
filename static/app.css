@@ -517,6 +517,7 @@ body:not(.local) #builders { display: none; }
   object-fit: fill;
   background: transparent;
   pointer-events: none;
+  z-index: 2;
 }
 .card header, .meta {
   display: flex;

@@ -1527,7 +1527,7 @@ function attachStream(video, src, onSignal) {
   video.play().then(() => mark("идёт")).catch(() => mark("нет сигнала"));
 }
 
-function mountStream(stage, stream, onSignal) {
+function mountStream(stage, stream, onSignal, options) {
   const mark = (text) => {
     if (onSignal) onSignal(text);
   };
@@ -1536,6 +1536,7 @@ function mountStream(stage, stream, onSignal) {
     video.muted = true;
     video.autoplay = true;
     video.playsInline = true;
+    if (options && options.cors) video.crossOrigin = "anonymous";
     stage.appendChild(video);
     if (stream.kind === "hls") attachStream(video, stream.src, mark);
     else {
@@ -1782,7 +1783,306 @@ function renderContour() {
     : "Событий пока нет.";
 }
 
+const fleetTracks = new Map();
+let craftSerial = 1;
+
+function boxIoU(a, b) {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.w, b.x + b.w);
+  const y2 = Math.min(a.y + a.h, b.y + b.h);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union <= 0 ? 0 : inter / union;
+}
+
+function boatType(obj) {
+  if (!obj || obj.category !== "vessel") return "";
+  const area = obj.w * obj.h;
+  const midY = obj.y + obj.h / 2;
+  if (obj.score < 0.4 || area < 0.003) return "";
+  if (obj.w < 0.02 || obj.h < 0.018 || obj.w > 0.85 || obj.h > 0.72) return "";
+  if (midY < 0.24) return "";
+  if (obj.w > obj.h * 7 && obj.h < 0.09) return "";
+  if (obj.h > obj.w * 2.4 && midY < 0.55) return "";
+  if (area > 0.045 || obj.w > 0.22) return obj.score >= 0.42 ? "большое судно" : "";
+  if (obj.score >= 0.5) return "малое судно";
+  if (obj.score >= 0.4) return "неизвестный плавучий объект";
+  return "";
+}
+
+function personType(obj) {
+  if (!obj || obj.category !== "person" || obj.score < 0.46) return "";
+  const midY = obj.y + obj.h / 2;
+  if (obj.h < 0.035 || obj.w < 0.012 || obj.h > 0.5 || obj.w > 0.28) return "";
+  if (midY < 0.22 || obj.h < obj.w * 0.95) return "";
+  return "человек";
+}
+
+function craftMotion(track) {
+  const points = track.points;
+  if (points.length < 3) return "stop";
+  const first = points[0];
+  const last = points[points.length - 1];
+  const dx = last.x - first.x;
+  const dy = last.y - first.y;
+  const travel = Math.hypot(dx, dy);
+  const growth = (last.w * last.h) / Math.max(0.0001, first.w * first.h);
+  if (travel < 0.035 && growth < 1.3 && growth > 0.75) return "stop";
+  if (growth >= 1.4 || (dy > 0.045 && Math.abs(dy) >= Math.abs(dx))) return "approach";
+  if (growth <= 0.72 || (dy < -0.045 && Math.abs(dy) >= Math.abs(dx))) return "leave";
+  if (Math.abs(dx) > Math.abs(dy) && travel >= 0.035) return "along";
+  return "stop";
+}
+
+function craftLevel(kind, type, motion) {
+  if (kind === "vessel" && (motion === "approach" || type === "неизвестный плавучий объект") && motion !== "stop") return 1;
+  return 0;
+}
+
+function craftTitle(kind, type, motion) {
+  const move = DIRECTION_NAME[motion] || "в кадре";
+  if (kind === "person") return type === "группа людей" ? "Группа людей" : `Человек · ${move}`;
+  return `${type} · ${move}`;
+}
+
+function craftShot(video) {
+  if (!video || !video.videoWidth) return "";
+  const canvas = document.createElement("canvas");
+  const height = Math.max(1, Math.round(180 * video.videoHeight / video.videoWidth));
+  canvas.width = 320;
+  canvas.height = height;
+  try {
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.62);
+  } catch (error) {
+    return "";
+  }
+}
+
+function paintCraft(card, video, tracks) {
+  const stage = card.querySelector(".stage");
+  if (!stage) return;
+  let canvas = stage.querySelector("canvas.tracks");
+  if (!canvas) {
+    canvas = document.createElement("canvas");
+    canvas.className = "tracks";
+    stage.appendChild(canvas);
+  }
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height || !video.videoWidth) return;
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, width, height);
+  const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
+  const ox = (width - video.videoWidth * scale) / 2;
+  const oy = (height - video.videoHeight * scale) / 2;
+  ctx.lineWidth = 2;
+  ctx.font = "13px sans-serif";
+  for (const track of tracks) {
+    if (track.hits < 3) continue;
+    const x = ox + track.x * video.videoWidth * scale;
+    const y = oy + track.y * video.videoHeight * scale;
+    const boxW = track.w * video.videoWidth * scale;
+    const boxH = track.h * video.videoHeight * scale;
+    ctx.strokeStyle = track.kind === "person" ? "#0c6f86" : "#0c7a4b";
+    ctx.strokeRect(x, y, boxW, boxH);
+    const text = `${track.publicId} ${track.type}`;
+    const textW = Math.min(ctx.measureText(text).width + 8, boxW + 80);
+    const top = Math.max(16, y);
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.fillRect(x, top - 16, textW, 16);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(text, x + 4, top - 4, textW - 8);
+  }
+}
+
+function publishCraft(cam, track, video, status) {
+  const motion = status === "closed" ? track.motion || "stop" : craftMotion(track);
+  track.motion = motion;
+  const level = craftLevel(track.kind, track.type, motion);
+  upsertWatchEvent({
+    vesselId: cam.vesselId,
+    vesselName: cam.vesselName,
+    imo: cam.imo || "",
+    cameraId: cam.id,
+    cameraName: cam.name,
+    side: cam.name,
+    category: track.kind === "person" ? "person" : "vessel",
+    objectType: track.type,
+    trackingId: track.publicId,
+    direction: motion,
+    level,
+    status,
+    title: craftTitle(track.kind, track.type, motion),
+    text: status === "closed" ? "Объект вышел из кадра." : "Объект устойчиво держится в кадре.",
+    snapshot: status === "open" ? craftShot(video) : "",
+  });
+}
+
+function matchPool(state, pool, kind) {
+  const used = new Set();
+  for (const track of state.tracks) {
+    if (track.kind !== kind) continue;
+    let best = -1;
+    let score = 0.25;
+    pool.forEach((obj, index) => {
+      if (used.has(index)) return;
+      const overlap = boxIoU(track, obj);
+      if (overlap > score) {
+        score = overlap;
+        best = index;
+      }
+    });
+    if (best < 0) {
+      track.misses += 1;
+      continue;
+    }
+    used.add(best);
+    const obj = pool[best];
+    track.x = obj.x;
+    track.y = obj.y;
+    track.w = obj.w;
+    track.h = obj.h;
+    track.type = obj.type;
+    track.hits += 1;
+    track.misses = 0;
+    track.points.push({ x: obj.x + obj.w / 2, y: obj.y + obj.h / 2, w: obj.w, h: obj.h });
+    if (track.points.length > 8) track.points.shift();
+  }
+  pool.forEach((obj, index) => {
+    if (used.has(index)) return;
+    const prefix = kind === "person" ? "p" : "v";
+    const publicId = `${prefix}${craftSerial}`;
+    craftSerial += 1;
+    state.tracks.push({
+      kind,
+      type: obj.type,
+      publicId,
+      x: obj.x,
+      y: obj.y,
+      w: obj.w,
+      h: obj.h,
+      hits: 1,
+      misses: 0,
+      opened: false,
+      motion: "stop",
+      points: [{ x: obj.x + obj.w / 2, y: obj.y + obj.h / 2, w: obj.w, h: obj.h }],
+    });
+  });
+}
+
+function observeCraft(cam, card, video, objects) {
+  const state = fleetTracks.get(cam.id) || { tracks: [], group: false };
+  fleetTracks.set(cam.id, state);
+  const boats = [];
+  const people = [];
+  for (const obj of objects || []) {
+    const boat = boatType(obj);
+    if (boat) boats.push({ ...obj, type: boat });
+    const person = personType(obj);
+    if (person) people.push({ ...obj, type: person });
+  }
+  matchPool(state, boats, "vessel");
+  matchPool(state, people, "person");
+  const keep = [];
+  for (const track of state.tracks) {
+    if (track.misses >= 4) {
+      if (track.opened) publishCraft(cam, track, video, "closed");
+      continue;
+    }
+    keep.push(track);
+    if (track.hits < 3) continue;
+    const motion = craftMotion(track);
+    if (!track.opened) {
+      track.opened = true;
+      track.motion = motion;
+      track.sentType = track.type;
+      publishCraft(cam, track, video, "open");
+      continue;
+    }
+    if (motion !== track.motion || track.type !== track.sentType) {
+      track.sentType = track.type;
+      publishCraft(cam, track, video, "changed");
+    }
+  }
+  state.tracks = keep;
+  const confirmedPeople = keep.filter((track) => track.kind === "person" && track.hits >= 3);
+  if (confirmedPeople.length >= 3 && !state.group) {
+    state.group = true;
+    upsertWatchEvent({
+      vesselId: cam.vesselId,
+      vesselName: cam.vesselName,
+      imo: cam.imo || "",
+      cameraId: cam.id,
+      cameraName: cam.name,
+      side: cam.name,
+      category: "person",
+      objectType: "группа людей",
+      trackingId: "group",
+      direction: "stop",
+      level: 0,
+      status: "open",
+      title: "Группа людей",
+      text: "В кадре одновременно несколько человек.",
+      snapshot: craftShot(video),
+    });
+  } else if (confirmedPeople.length < 3 && state.group) {
+    state.group = false;
+    upsertWatchEvent({
+      vesselId: cam.vesselId,
+      cameraId: cam.id,
+      category: "person",
+      objectType: "группа людей",
+      trackingId: "group",
+      direction: "leave",
+      level: 0,
+      status: "closed",
+      title: "Группа людей",
+      text: "Группа разошлась или вышла из кадра.",
+    });
+  }
+  paintCraft(card, video, keep);
+  const scene = card.querySelector(".scene");
+  if (scene) {
+    const boatCount = keep.filter((track) => track.kind === "vessel" && track.hits >= 3).length;
+    const personCount = confirmedPeople.length;
+    const bits = [];
+    if (boatCount) bits.push(`суда ${boatCount}`);
+    if (personCount) bits.push(`люди ${personCount}`);
+    scene.textContent = bits.join(" · ");
+  }
+}
+
+function closeCraftEvents() {
+  const now = Date.now();
+  const items = loadWatchLog();
+  let changed = false;
+  for (const item of items) {
+    if (item.status === "closed") continue;
+    if (item.category !== "vessel" && item.category !== "person") continue;
+    item.status = "closed";
+    item.endedAt = now;
+    item.updatedAt = now;
+    item.durationMs = Math.max(0, now - item.startedAt);
+    item.text = "Наблюдение этой камеры остановлено.";
+    changed = true;
+  }
+  if (!changed) return;
+  saveWatchLog(items);
+  fleetTracks.clear();
+  renderAlarm();
+  paintFleetDesk();
+}
+
 function showPublicCameras() {
+  if (publicMode && watchView() === "stand") closeCraftEvents();
+  const deskBody = document.querySelector("#deskBody");
+  if (deskBody) delete deskBody.dataset.tab;
   stopPublicPlayers();
   cards.clear();
   wall.innerHTML = "";
@@ -1835,15 +2135,19 @@ function showPublicCameras() {
     const mounted = mountStream(stage, stream, (text) => {
       if (signal) signal.textContent = text;
       rememberLink(cam.id, text);
-    });
+    }, { cors: Boolean(cam.vesselId) });
     if (!mounted.video) continue;
     const video = mounted.video;
     watches.push({
       cameraId: cam.id,
       video,
       live() {
-        if (!video || video.readyState < 2) return false;
+        if (!video || video.readyState < 2 || !video.videoWidth) return false;
+        if (publicMode && watchView() !== "stand" && cam.vesselId) return true;
         return watchRules().some((rule) => rule.cameraId === cam.id && rule.enabled && rule.when === "heavy");
+      },
+      onScene(objects) {
+        if (publicMode && watchView() !== "stand" && cam.vesselId) observeCraft(cam, card, video, objects);
       },
       onMarks(count) {
         const matched = watchRules().filter((rule) => rule.cameraId === cam.id && rule.enabled && rule.when === "heavy" && count > 0);
@@ -1852,8 +2156,10 @@ function showPublicCameras() {
         noteRecord(cam, rule || null, Boolean(rule), video);
       },
       onError() {
+        if (video && video.readyState >= 2 && !video.error) return;
         const slot = card.querySelector(".signal");
         if (slot) slot.textContent = "нет сигнала";
+        rememberLink(cam.id, "нет сигнала");
       },
     });
   }
@@ -1904,20 +2210,32 @@ function keepLimit() {
   return Number.isFinite(days) && days >= 1 ? Math.min(365, Math.round(days)) : 14;
 }
 
+let watchLog = null;
+
 function loadWatchLog() {
+  if (watchLog) return watchLog;
   const items = loadJson(WATCH_LOG_KEY, []);
-  return Array.isArray(items) ? items : [];
+  watchLog = Array.isArray(items) ? items : [];
+  return watchLog;
 }
 
 function saveWatchLog(items) {
-  localStorage.setItem(WATCH_LOG_KEY, JSON.stringify(items));
+  const capped = items.slice(0, 80).map((item, index) => (index < 24 ? item : { ...item, snapshot: "" }));
+  watchLog = capped;
+  try {
+    localStorage.setItem(WATCH_LOG_KEY, JSON.stringify(capped));
+  } catch (error) {
+    watchLog = capped.map((item) => ({ ...item, snapshot: "" }));
+    try { localStorage.setItem(WATCH_LOG_KEY, JSON.stringify(watchLog)); } catch (again) {}
+  }
 }
 
 function pruneWatchLog() {
   const cut = Date.now() - keepLimit() * 24 * 60 * 60 * 1000;
-  const next = loadWatchLog().filter((item) => (item.updatedAt || item.startedAt || 0) >= cut);
-  if (next.length !== loadWatchLog().length) saveWatchLog(next);
-  return next;
+  const current = loadWatchLog();
+  const next = current.filter((item) => (item.updatedAt || item.startedAt || 0) >= cut);
+  if (next.length !== current.length) saveWatchLog(next);
+  return loadWatchLog();
 }
 
 function utcStamp(ms) {
@@ -1926,7 +2244,7 @@ function utcStamp(ms) {
 }
 
 function watchEventKey(item) {
-  return [item.vesselId, item.cameraId, item.category, item.objectType, item.trackingId || ""].join("|");
+  return [item.vesselId, item.cameraId, item.category, item.trackingId || ""].join("|");
 }
 
 function upsertWatchEvent(draft) {
@@ -1941,15 +2259,19 @@ function upsertWatchEvent(draft) {
   };
   const level = Math.max(0, Math.min(4, Number(draft.level) || 0));
   const open = items.find((item) => item.status !== "closed" && watchEventKey(item) === watchEventKey(incoming));
-  if (open && open.level === level && open.status === (draft.status || open.status) && open.direction === (draft.direction || open.direction)) {
+  if (draft.direction === "approach") {
+    if (open) open.sawApproach = true;
+  }
+  if (open && open.level === level && open.status === (draft.status || open.status) && open.direction === (draft.direction || open.direction) && open.objectType === incoming.objectType) {
     open.updatedAt = now;
     open.text = draft.text || open.text;
-    if (draft.snapshot) open.snapshot = draft.snapshot;
+    if (draft.snapshot && !open.snapshot) open.snapshot = draft.snapshot;
     saveWatchLog(items);
     return open;
   }
   if (open) {
     open.level = level;
+    open.objectType = incoming.objectType;
     open.status = draft.status || "changed";
     open.direction = draft.direction || open.direction;
     open.title = draft.title || open.title;
@@ -1957,7 +2279,7 @@ function upsertWatchEvent(draft) {
     open.updatedAt = now;
     open.endedAt = open.status === "closed" ? now : 0;
     open.durationMs = now - open.startedAt;
-    if (draft.snapshot) open.snapshot = draft.snapshot;
+    if (draft.snapshot && !open.snapshot) open.snapshot = draft.snapshot;
     open.acked = level >= 4 ? false : open.acked;
     saveWatchLog(items);
     renderAlarm();
@@ -1983,6 +2305,7 @@ function upsertWatchEvent(draft) {
     endedAt: draft.status === "closed" ? now : 0,
     durationMs: 0,
     snapshot: draft.snapshot || "",
+    sawApproach: draft.direction === "approach",
     acked: false,
   };
   items.unshift(event);
@@ -1996,7 +2319,7 @@ function vesselPulse(vessel) {
   const cams = vesselCameras(vessel);
   const live = cams.filter((cam) => cameraLink.get(cam.id) === "live").length;
   const known = cams.filter((cam) => cameraLink.has(cam.id)).length;
-  const events = pruneWatchLog().filter((item) => item.vesselId === vessel.id && item.status !== "closed");
+  const events = loadWatchLog().filter((item) => item.vesselId === vessel.id && item.status !== "closed");
   return {
     live,
     total: cams.length,
@@ -2034,12 +2357,23 @@ function paintDeskStatus() {
   }).join(" · ");
 }
 
+function filterStart(value) {
+  const stamp = Date.parse(value);
+  return Number.isFinite(stamp) ? stamp : 0;
+}
+
+function filterEnd(value) {
+  const stamp = Date.parse(value);
+  if (!Number.isFinite(stamp)) return Number.POSITIVE_INFINITY;
+  return value.length <= 16 ? stamp + 59999 : stamp;
+}
+
 function eventInFilter(item, query) {
   if (deskFilter.vessel && item.vesselId !== deskFilter.vessel) return false;
   if (deskFilter.camera && item.cameraId !== deskFilter.camera) return false;
   if (deskFilter.category && item.category !== deskFilter.category) return false;
-  if (deskFilter.from && item.startedAt < Date.parse(deskFilter.from)) return false;
-  if (deskFilter.to && item.startedAt > Date.parse(deskFilter.to)) return false;
+  if (deskFilter.from && item.startedAt < filterStart(deskFilter.from)) return false;
+  if (deskFilter.to && item.startedAt > filterEnd(deskFilter.to)) return false;
   if (!query) return true;
   const hay = `${item.vesselName} ${item.imo} ${item.cameraName} ${item.title} ${item.text} ${item.objectType} ${item.trackingId}`.toLowerCase();
   return hay.includes(query);
@@ -2072,41 +2406,23 @@ function filterBar(cameras) {
   </div>`;
 }
 
-function paintFleetDesk() {
-  const body = document.querySelector("#deskBody");
-  const desk = document.querySelector("#fleetDesk");
-  if (!body || !desk || desk.hidden) return;
-  paintDeskStatus();
-  document.querySelectorAll(".desk-tabs button").forEach((button) => {
-    button.classList.toggle("on", button.dataset.desk === deskFilter.tab);
-  });
-  const items = pruneWatchLog();
-  const cameras = allFleetCameras();
-  const query = deskFilter.query.trim().toLowerCase();
-  if (deskFilter.tab === "alerts") {
-    const rows = items.filter((item) => item.level >= 2 && item.status !== "closed" && eventInFilter(item, ""));
-    body.innerHTML = rows.length ? rows.map(watchCard).join("") : `<p class="hint">Предупреждений и критических событий нет.</p>`;
-    return;
+function reportMarkup(items) {
+  const objects = {};
+  let approaches = 0;
+  let warnings = 0;
+  let people = 0;
+  for (const item of items) {
+    const name = item.objectType || CATEGORY_NAME[item.category] || "объект";
+    objects[name] = (objects[name] || 0) + 1;
+    if (item.category === "vessel" && (item.direction === "approach" || item.sawApproach)) approaches += 1;
+    if (item.category === "person") people += 1;
+    if (item.level >= 2) warnings += 1;
   }
-  if (deskFilter.tab === "archive") {
-    const rows = items.filter((item) => eventInFilter(item, query));
-    body.innerHTML = `<div class="desk-filters"><label>Поиск <input data-filter="query" value="${escapeHtml(deskFilter.query)}" placeholder="судно, камера, объект, трек" /></label></div>${filterBar(cameras)}${rows.length ? rows.map(watchCard).join("") : `<p class="hint">В архиве за выбранный срок ничего нет.</p>`}`;
-    return;
-  }
-  if (deskFilter.tab === "report") {
-    const objects = {};
-    let approaches = 0;
-    let warnings = 0;
-    for (const item of items) {
-      const name = item.objectType || CATEGORY_NAME[item.category] || "объект";
-      objects[name] = (objects[name] || 0) + 1;
-      if (item.category === "vessel" && item.direction === "approach") approaches += 1;
-      if (item.level >= 2) warnings += 1;
-    }
-    const objectLine = Object.entries(objects).map(([name, count]) => `${name}: ${count}`).join(" · ") || "0";
-    body.innerHTML = `<div class="desk-stats">
+  const objectLine = Object.entries(objects).map(([name, count]) => `${name}: ${count}`).join(" · ") || "0";
+  return `<div class="desk-stats">
       <article><span>Объекты</span><strong>${escapeHtml(objectLine)}</strong></article>
       <article><span>Подходы катеров</span><strong>${approaches}</strong></article>
+      <article><span>Люди</span><strong>${people}</strong></article>
       <article><span>Предупреждения</span><strong>${warnings}</strong></article>
       <article><span>Всего событий</span><strong>${items.length}</strong></article>
     </div>
@@ -2115,10 +2431,44 @@ function paintFleetDesk() {
       <button type="submit">Сохранить срок</button>
     </form>
     <p class="hint">Снимки и карточки лежат в этом браузере. Ролики и резервная копия появятся, когда будет отдельное хранилище.</p>`;
+}
+
+function paintFleetDesk() {
+  const body = document.querySelector("#deskBody");
+  const desk = document.querySelector("#fleetDesk");
+  if (!body || !desk || desk.hidden) return;
+  if (document.activeElement && document.activeElement.closest && document.activeElement.closest("#keepForm")) return;
+  paintDeskStatus();
+  document.querySelectorAll(".desk-tabs button").forEach((button) => {
+    button.classList.toggle("on", button.dataset.desk === deskFilter.tab);
+  });
+  const items = loadWatchLog();
+  const cameras = allFleetCameras();
+  const query = deskFilter.query.trim().toLowerCase();
+  if (body.dataset.tab !== deskFilter.tab) {
+    body.dataset.tab = deskFilter.tab;
+    if (deskFilter.tab === "report") body.innerHTML = reportMarkup(items);
+    else if (deskFilter.tab === "alerts") body.innerHTML = `<div class="desk-list"></div>`;
+    else if (deskFilter.tab === "archive") body.innerHTML = `<div class="desk-filters"><label>Поиск <input data-filter="query" value="${escapeHtml(deskFilter.query)}" placeholder="судно, камера, объект, трек" /></label></div>${filterBar(cameras)}<div class="desk-list"></div>`;
+    else body.innerHTML = `${filterBar(cameras)}<div class="desk-list"></div>`;
+  } else if (deskFilter.tab === "report") {
+    body.innerHTML = reportMarkup(items);
     return;
   }
-  const rows = items.filter((item) => eventInFilter(item, ""));
-  body.innerHTML = `${filterBar(cameras)}${rows.length ? rows.map(watchCard).join("") : `<p class="hint">Лента пустая. Карточка события готова: судно, IMO, камера, время UTC, тип, направление, трек, уровень и снимок. Захват объектов с кадра включим следующим шагом, на четырёх камерах с судами.</p>`}`;
+  const list = body.querySelector(".desk-list");
+  if (!list) return;
+  let rows = [];
+  let empty = "Устойчивых объектов пока нет. Рамка появляется, когда судно или человек держатся в кадре несколько циклов.";
+  if (deskFilter.tab === "alerts") {
+    rows = items.filter((item) => item.level >= 2 && item.status !== "closed" && eventInFilter(item, ""));
+    empty = "Предупреждений и критических событий нет. Судно или человек в кадре сами по себе тревогу не поднимают.";
+  } else if (deskFilter.tab === "archive") {
+    rows = items.filter((item) => eventInFilter(item, query));
+    empty = "В архиве за выбранный срок ничего нет.";
+  } else {
+    rows = items.filter((item) => eventInFilter(item, ""));
+  }
+  list.innerHTML = rows.length ? rows.map(watchCard).join("") : `<p class="hint">${empty}</p>`;
 }
 
 function renderFleet() {
@@ -2926,6 +3276,8 @@ reloadConfig().catch(() => {}).finally(tick);
 setInterval(tick, 1500);
 localStorage.removeItem(EVENT_KEY);
 localStorage.removeItem(NOTICE_KEY);
+pruneWatchLog();
+closeCraftEvents();
 refreshSharedFleet();
 renderAlarm();
 setInterval(refreshSharedFleet, 15000);
